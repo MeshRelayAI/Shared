@@ -8,7 +8,7 @@ namespace Mesh.Shared;
 /// Messages v2: contact messaging outside Protocol 9 replication. Protocol 9 syncs only between one
 /// account's own devices; a message to another account is an individually signed payload, encrypted
 /// to the recipient's trusted device keys and handed to the relay with <see cref="SendMessage"/>.
-/// The relay delivers it live, or keeps one encrypted copy in the recipient's opt-in inbox, or
+/// The relay delivers it live, or keeps one encrypted copy in the recipient's inbox, or
 /// answers not_online so the sender retries.
 /// </summary>
 public static class MessagesV2Protocol

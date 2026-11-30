@@ -467,7 +467,7 @@ public static class RelayDurableCategories
         "presence",
         "push_token",
         "rate_limit_counter",
-        // Messages v2: per account, only when an admin switched it on; expires and is deleted on collect.
+        // Messages v2: per account unless an admin switched it off; expires and is deleted on collect.
         "inbox_ciphertext",
         "admin_usage_counter",
         "admin_audit_log",

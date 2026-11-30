@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 
 namespace Mesh.Shared;
@@ -15,7 +16,11 @@ namespace Mesh.Shared;
 /// </summary>
 public static class MeshProtocol
 {
-    public const int Version = 9;
+    /// <summary>
+    /// 10 = Messages v2: Protocol 9 replication only between one account's own devices, contact
+    /// messages over SendMessage. Older clients are refused at connect.
+    /// </summary>
+    public const int Version = 10;
 }
 
 public record RegisterHandleRequest(
@@ -683,23 +688,7 @@ public record MeshEnvelope(
             fromDevice, toDevice, pushHint, agentRequestId);
 }
 
-/// <summary>
-/// One opaque ciphertext routed to several handles. The relay receives no group identifier or
-/// membership metadata beyond the transient recipient list required for delivery.
-/// </summary>
-public sealed record MeshFanoutRequest(
-    string Id,
-    IReadOnlyList<string> Recipients,
-    string Body,
-    string? Signature,
-    DateTimeOffset SentAt);
-
-/// <summary>
-/// Dispatch metadata carried inside an encrypted fan-out body. The relay sees only ciphertext.
-/// </summary>
-public sealed record MeshFanoutContent(string Kind, string Payload);
-
-/// <summary>Explicit hub acknowledgement for a logical direct or fan-out send.</summary>
+/// <summary>Explicit hub acknowledgement for a control envelope send.</summary>
 public sealed record MeshSendResult(
     bool Accepted,
     string Code,
@@ -827,6 +816,26 @@ public static class MeshKinds
     public const string TopicRunCancel = "topic.run.cancel";
     public const string AttachmentChunk = "attachment.chunk";
     public const string TopicAttachmentChunk = "topic.attachment.chunk";
+
+    /// <summary>
+    /// The only kinds a relay forwards in a <see cref="MeshEnvelope"/> and a client accepts on Receive:
+    /// online control traffic. Person messages, receipts and groups between accounts travel only as
+    /// Messages v2, because an envelope's signature covers its body but not its kind.
+    /// </summary>
+    public static readonly IReadOnlySet<string> OnlineControl = new[]
+    {
+        AtomicAgentRequest,
+        AtomicAgentResponse,
+        ServiceRequest,
+        ServiceResponse,
+        Receipt,
+        Report,
+        TopicRunRequest,
+        TopicRunUpdate,
+        TopicRunCancel,
+        AttachmentChunk,
+        TopicAttachmentChunk
+    }.ToFrozenSet(StringComparer.Ordinal);
 }
 
 
@@ -1474,7 +1483,6 @@ public static class MeshHubProtocol
     public const string Authenticate = "Authenticate";
     public const string SendEnvelope = "SendEnvelope";
     public const string SendEphemeralEnvelope = "SendEphemeralEnvelope";
-    public const string SendFanout = "SendFanout";
 
     // Server -> client events.
     public const string Handshake = "Handshake"; // payload: HandshakeResponse

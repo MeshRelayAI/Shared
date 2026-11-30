@@ -35,6 +35,14 @@ public static class MeshCrypto
 
     public static string NewNonce()
         => Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+
+    /// <summary>Signs a UTF-8 message with a base64 PKCS#8 P-256 private key (SHA-256, IEEE P1363).</summary>
+    public static string Sign(string privateKeyB64, string message)
+    {
+        using var ec = ECDsa.Create();
+        ec.ImportPkcs8PrivateKey(Convert.FromBase64String(privateKeyB64), out _);
+        return Convert.ToBase64String(ec.SignData(Encoding.UTF8.GetBytes(message), HashAlgorithmName.SHA256));
+    }
 }
 
 public enum MessageDecryptOutcome

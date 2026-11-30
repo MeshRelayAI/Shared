@@ -90,10 +90,12 @@ public static class OnlineRelaySendCodes
     public const string RateLimited = "rate_limited";
     public const string TooLarge = "too_large";
     public const string DeviceRevoked = "device_revoked";
+    /// <summary>Protocol 9 frames travel only between one account's own devices.</summary>
+    public const string CrossAccount = "cross_account";
 
     public static bool IsKnown(string? code)
         => code is Delivered or NotOnline or TargetDeviceUnknown
-            or RateLimited or TooLarge or DeviceRevoked;
+            or RateLimited or TooLarge or DeviceRevoked or CrossAccount;
 }
 /// <summary>Authenticated request to wake one device without attaching an application payload.</summary>
 public sealed record OnlineWakeRequest(
@@ -113,6 +115,8 @@ public static class OnlineWakeCodes
     public const string RateLimited = "rate_limited";
     public const string DeviceRevoked = "device_revoked";
     public const string Invalid = "invalid";
+    /// <summary>A device may wake only its own account's devices; contacts are woken by message delivery.</summary>
+    public const string CrossAccount = "cross_account";
 }
 
 
@@ -463,6 +467,10 @@ public static class RelayDurableCategories
         "presence",
         "push_token",
         "rate_limit_counter",
+        // Messages v2: per account, only when an admin switched it on; expires and is deleted on collect.
+        "inbox_ciphertext",
+        "admin_usage_counter",
+        "admin_audit_log",
     };
 
     /// <summary>Payload categories the relay must never durably store.</summary>

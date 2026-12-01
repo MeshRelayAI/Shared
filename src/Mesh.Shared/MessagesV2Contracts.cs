@@ -20,6 +20,12 @@ public static class MessagesV2Protocol
     public const string CollectInbox = "CollectInbox";
     public const string AckInbox = "AckInbox";
 
+    /// <summary>Your own inbox switch. Answer: <see cref="MessageV2InboxStatus"/>.</summary>
+    public const string InboxStatus = "InboxStatus";
+
+    /// <summary>Relays before the admin endpoint (protocol 10) answer the Inbox row here instead.</summary>
+    public const string LegacyAdminStatus = "AdminStatus";
+
     // Relay -> client event. Payload: MessageV2Delivery.
     public const string Deliver = "MessageV2";
 
@@ -358,63 +364,17 @@ public sealed record AccountChainAppendRequest(CustodyEntry Entry, string? Recov
 /// <summary>Reads one inbox item addressed to the signing device without collecting it.</summary>
 public sealed record InboxPeekRequest(string Handle, string PublicKey, string Ref, long SentAtUnixMs, string Signature);
 
-/// <summary>Relay admin center calls. Admins are configured with MESH_RELAY_ADMINS and use their authenticated hub connection.</summary>
-public static class RelayAdminProtocol
-{
-    public const string Status = "AdminStatus";
-    public const string ListAccounts = "AdminListAccounts";
-    public const string SetInbox = "AdminSetInbox";
-    public const string Audit = "AdminAudit";
-    public const int MaxPageSize = 100;
-    public const int MaxAuditEntries = 200;
+/// <summary>
+/// Your own inbox switch, for the Inbox row in Mesh Settings (<see cref="MessagesV2Protocol.InboxStatus"/>).
+/// Admin calls are not on the user hub: Mesh Admin uses the Relay's admin endpoint (<see cref="RelayAdminApi"/>).
+/// </summary>
+public sealed record MessageV2InboxStatus(bool Enabled, int TtlHours);
 
-    /// <summary>Cosmos DB serverless price per million request units (North Europe).</summary>
-    public const double DefaultCostPerMillionRequestUnits = 0.283;
-
-    /// <summary>SHA-256 hex of an account's recovery public key. Pins an admin entry to one account.</summary>
-    public static string RecoveryFingerprint(string recoveryPublicKey)
-        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(recoveryPublicKey))).ToLowerInvariant();
-
-    public static double EstimatedCostUsd(double requestUnits, double costPerMillion)
-        => Math.Round(requestUnits / 1_000_000d * costPerMillion, 6);
-}
-
-public sealed record RelayAdminStatus(
-    bool IsAdmin,
-    string? RecoveryFingerprint,
-    bool InboxEnabled,
-    double CostPerMillionRequestUnits,
-    int InboxTtlHours = 72);
-
-public sealed record RelayAdminAccount(
-    string Handle,
-    string? DisplayName,
-    DateTimeOffset RegisteredAt,
-    int Devices,
-    bool InboxEnabled,
-    int WaitingMessages,
-    long WaitingBytes,
-    string Month,
-    long InboxWrites,
-    long InboxReads,
-    long InboxDeletes,
-    long BytesWritten,
-    double RequestUnits,
-    double EstimatedCostUsd);
-
-public sealed record RelayAdminAccountPage(IReadOnlyList<RelayAdminAccount> Accounts, string? NextCursor);
-
-public sealed record RelayAdminSetInboxResult(bool Ok, string? Error, RelayAdminAccount? Account);
-
-public sealed record RelayAdminAuditEntry(
-    string Id,
-    DateTimeOffset At,
-    string Admin,
-    string AdminDevice,
-    string Action,
-    string Target,
-    string Before,
-    string After);
+/// <summary>
+/// What Relays before the admin endpoint (protocol 10) answer to <see cref="MessagesV2Protocol.LegacyAdminStatus"/>.
+/// Only the caller's own inbox fields are read.
+/// </summary>
+public sealed record LegacyRelayAdminStatus(bool InboxEnabled, int InboxTtlHours = 72);
 
 /// <summary>
 /// A REST request only the account owner may make (for example its device directory). The device

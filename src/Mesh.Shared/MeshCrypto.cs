@@ -100,8 +100,36 @@ public static class MessageCrypto
         return Encrypt(prepared, recipientDeviceKeysB64);
     }
 
+    /// <summary>
+    /// Encrypts like <see cref="Encrypt(string, IEnumerable{string})"/> but writes compact JSON (nothing is
+    /// escaped that JSON allows raw), so <see cref="CompactEncryptedLength"/> gives its exact length.
+    /// </summary>
+    public static string? EncryptCompact(string plaintext, IEnumerable<string> recipientDeviceKeysB64)
+    {
+        using var prepared = MessagePayloadCompression.Prepare(plaintext, MessagePayloadPurpose.Uncompressed, false);
+        return Encrypt(prepared, recipientDeviceKeysB64, CompactPayloadJson);
+    }
+
+    /// <summary>The exact length in bytes of <see cref="EncryptCompact"/>'s output for a plaintext of this many bytes.</summary>
+    public static int CompactEncryptedLength(int plaintextBytes, int recipients)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(plaintextBytes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(recipients, 1);
+        // Only the content varies: a P-256 key is 91 bytes, IVs 12, tags 16, wrapped keys 32 and device ids 12 characters.
+        var keys = new Dictionary<string, WrappedKey>(recipients);
+        for (var i = 0; i < recipients; i++)
+            keys[i.ToString("x12")] = new WrappedKey(Base64Shape(12), Base64Shape(32), Base64Shape(16));
+        var shape = new EncPayload(1, Alg, Base64Shape(91), Base64Shape(12), Base64Shape(plaintextBytes), Base64Shape(16), keys);
+        return Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(shape, CompactPayloadJson));
+    }
+
+    private static string Base64Shape(int bytes) => new('A', (bytes + 2) / 3 * 4);
+
     /// <summary>Encrypts prepared content with fresh randomness. Never falls back to plaintext.</summary>
     public static string? Encrypt(PreparedMessagePayload prepared, IEnumerable<string> recipientDeviceKeysB64)
+        => Encrypt(prepared, recipientDeviceKeysB64, PayloadJson);
+
+    private static string? Encrypt(PreparedMessagePayload prepared, IEnumerable<string> recipientDeviceKeysB64, JsonSerializerOptions json)
     {
         ArgumentNullException.ThrowIfNull(prepared);
         var recipients = recipientDeviceKeysB64.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToList();
@@ -137,9 +165,26 @@ public static class MessageCrypto
             }
             if (wrapped.Count == 0) return null;
             var payload = new EncPayload(version, Alg, epk, B64(iv), B64(ct), B64(tag), wrapped, compression);
-            return JsonSerializer.Serialize(payload, PayloadJson);
+            return JsonSerializer.Serialize(payload, json);
         }
         finally { CryptographicOperations.ZeroMemory(contentKey); }
+    }
+
+    /// <summary>
+    /// The same encrypted body with only <paramref name="deviceId"/>'s key slot, in compact JSON; null when that
+    /// device has no slot. Other slots are separately wrapped keys, so removing them changes nothing for this device.
+    /// </summary>
+    public static string? ForRecipient(string? body, string deviceId)
+    {
+        if (string.IsNullOrEmpty(body) || body[0] != '{') return null;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<EncPayload>(body, PayloadJson);
+            if (payload?.Keys is null || !payload.Keys.TryGetValue(deviceId, out var slot) || slot is null) return null;
+            return JsonSerializer.Serialize(payload with { Keys = new Dictionary<string, WrappedKey> { [deviceId] = slot } },
+                CompactPayloadJson);
+        }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>True if a body string is a Mesh encrypted payload (vs plaintext).</summary>
@@ -286,6 +331,11 @@ public static class MessageCrypto
     private static string B64(byte[] b) => Convert.ToBase64String(b);
     private static byte[] FromB64(string s) => Convert.FromBase64String(s);
     private static readonly JsonSerializerOptions PayloadJson = new(JsonSerializerDefaults.Web) { MaxDepth = 16 };
+    private static readonly JsonSerializerOptions CompactPayloadJson = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 16,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
     private sealed record WrappedKey(string Iv, string Wrap, string Tag);
     private sealed record EncPayload(int V, string Alg, string Epk, string Iv, string Ct, string Tag,
         Dictionary<string, WrappedKey> Keys,

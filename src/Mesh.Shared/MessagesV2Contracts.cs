@@ -25,11 +25,16 @@ public static class MessagesV2Protocol
 
     public const int MaxIdLength = 128;
     public const int MaxDevicesPerEnvelope = 32;
-    public const int MaxCiphertextBytes = MessageLimits.MaxEnvelopeBodyBytes;
+
+    /// <summary>
+    /// The one size limit for a message to another account, live or kept in the inbox. Messages carry
+    /// text only; own-device sync keeps <see cref="MessageLimits.MaxEnvelopeBodyBytes"/>.
+    /// </summary>
+    public const int MaxCiphertextBytes = 64 * 1024;
     public const int MaxCollectBatch = 100;
     public const int MaxAckBatch = 200;
     public const int MaxRefIds = 200;
-    public const int MaxTextChars = 1_000_000;
+    public const int MaxTextChars = MaxCiphertextBytes;
 
     /// <summary>Domain separation for the sender's signature over the exact payload text.</summary>
     public const string SignatureDomain = "mesh.message.v2|";
@@ -163,7 +168,11 @@ public sealed record MessageV2Unsealed(MessageV2Payload Payload, string PayloadT
 /// <summary>Seals and opens v2 payloads: sign-then-encrypt with the existing ECIES multi-device crypto.</summary>
 public static class MessageV2Codec
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    // Nothing is escaped that JSON allows raw: text costs its UTF-8 size and the envelope size is exact.
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     public static string Serialize(MessageV2Payload payload) => JsonSerializer.Serialize(payload, Json);
 
@@ -176,8 +185,17 @@ public static class MessageV2Codec
         var text = Serialize(payload);
         var signature = MeshCrypto.Sign(senderPrivateKeyB64, SignatureMessage(text));
         var sealedJson = JsonSerializer.Serialize(new MessageV2Sealed(text, signature), Json);
-        return MessageCrypto.Encrypt(sealedJson, recipientDeviceKeysB64)
+        return MessageCrypto.EncryptCompact(sealedJson, recipientDeviceKeysB64)
                ?? throw new InvalidOperationException("No usable recipient device key.");
+    }
+
+    /// <summary>The exact size in bytes of <see cref="Seal"/>'s output for this payload and number of recipient devices.</summary>
+    public static int SealedLength(MessageV2Payload payload, int recipientDevices)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        // A P-256 signature is always 64 bytes: 88 characters of base64.
+        var sealedJson = JsonSerializer.Serialize(new MessageV2Sealed(Serialize(payload), new string('A', 88)), Json);
+        return MessageCrypto.CompactEncryptedLength(Encoding.UTF8.GetByteCount(sealedJson), recipientDevices);
     }
 
     /// <summary>
@@ -195,8 +213,43 @@ public static class MessageV2Codec
         var me = MessagesV2Protocol.NormalizeHandle(myHandle);
         if (me.Length == 0 || !string.Equals(MessagesV2Protocol.NormalizeHandle(delivery.ToHandle), me, StringComparison.Ordinal))
             return (MessageV2OpenError.NotForThisAccount, null);
+        var (error, unsealed) = Open(delivery.Ciphertext, myPrivateKeyB64, myPublicKeyB64);
+        if (unsealed is null) return (error, null);
 
-        var decrypted = MessageCrypto.TryDecrypt(delivery.Ciphertext, myPrivateKeyB64, myPublicKeyB64);
+        var payload = unsealed.Payload;
+        var routeMatches = string.Equals(payload.Id, delivery.Id, StringComparison.Ordinal)
+            && string.Equals(MessagesV2Protocol.NormalizeHandle(payload.From), MessagesV2Protocol.NormalizeHandle(delivery.FromHandle), StringComparison.Ordinal)
+            && string.Equals(payload.FromDevice, delivery.FromDevice, StringComparison.Ordinal)
+            && string.Equals(MessagesV2Protocol.NormalizeHandle(payload.To), me, StringComparison.Ordinal);
+        return routeMatches ? (MessageV2OpenError.None, unsealed) : (MessageV2OpenError.RouteMismatch, null);
+    }
+
+    /// <summary>
+    /// Opens the ciphertext of a visible push. Apple relays it, so there is no relay-stamped sender: the
+    /// signed id and recipient must match, and <see cref="Verify"/> must pass with a trusted key of the signed sender.
+    /// </summary>
+    public static (MessageV2OpenError Error, MessageV2Unsealed? Unsealed) UnsealPushed(
+        string ciphertext,
+        string messageId,
+        string myHandle,
+        string myPrivateKeyB64,
+        string myPublicKeyB64)
+    {
+        var me = MessagesV2Protocol.NormalizeHandle(myHandle);
+        if (me.Length == 0) return (MessageV2OpenError.NotForThisAccount, null);
+        var (error, unsealed) = Open(ciphertext, myPrivateKeyB64, myPublicKeyB64);
+        if (unsealed is null) return (error, null);
+        if (!string.Equals(MessagesV2Protocol.NormalizeHandle(unsealed.Payload.To), me, StringComparison.Ordinal))
+            return (MessageV2OpenError.NotForThisAccount, null);
+        return string.Equals(unsealed.Payload.Id, messageId, StringComparison.Ordinal)
+            ? (MessageV2OpenError.None, unsealed)
+            : (MessageV2OpenError.RouteMismatch, null);
+    }
+
+    private static (MessageV2OpenError Error, MessageV2Unsealed? Unsealed) Open(
+        string? ciphertext, string myPrivateKeyB64, string myPublicKeyB64)
+    {
+        var decrypted = MessageCrypto.TryDecrypt(ciphertext, myPrivateKeyB64, myPublicKeyB64);
         if (decrypted.Outcome == MessageDecryptOutcome.MissingRecipientSlot) return (MessageV2OpenError.NoKeySlot, null);
         if (!decrypted.IsSuccess || decrypted.Plaintext is null) return (MessageV2OpenError.Undecryptable, null);
 
@@ -224,13 +277,6 @@ public static class MessageV2Codec
             || string.IsNullOrWhiteSpace(payload.To))
             return (MessageV2OpenError.Malformed, null);
         if (payload.V != MessagesV2Protocol.Version) return (MessageV2OpenError.UnsupportedVersion, null);
-
-        var routeMatches = string.Equals(payload.Id, delivery.Id, StringComparison.Ordinal)
-            && string.Equals(MessagesV2Protocol.NormalizeHandle(payload.From), MessagesV2Protocol.NormalizeHandle(delivery.FromHandle), StringComparison.Ordinal)
-            && string.Equals(payload.FromDevice, delivery.FromDevice, StringComparison.Ordinal)
-            && string.Equals(MessagesV2Protocol.NormalizeHandle(payload.To), me, StringComparison.Ordinal);
-        if (!routeMatches) return (MessageV2OpenError.RouteMismatch, null);
-
         return (MessageV2OpenError.None, new MessageV2Unsealed(payload, sealedPayload.Payload, sealedPayload.Signature));
     }
 
@@ -243,6 +289,74 @@ public static class MessageV2Codec
                && MeshCrypto.Verify(senderPublicKeyB64, SignatureMessage(unsealed.PayloadText), unsealed.Signature);
     }
 }
+
+/// <summary>
+/// Visible message pushes to iPhones. When one of the recipient's iPhones is offline, the relay sends it an
+/// alert carrying the message still encrypted (only that phone's key slot) or, when that does not fit, a
+/// reference to the inbox copy. The Mesh Notifications extension decrypts it on the phone; the alert text is
+/// only what iOS shows if the extension cannot.
+/// </summary>
+public static class MessagePushProtocol
+{
+    public const string Type = "message";
+    public const string FallbackBody = "New message";
+
+    /// <summary>APNs refuses alert payloads over 4 KB.</summary>
+    public const int MaxApnsPayloadBytes = 4096;
+    public const string PeekRoute = "/messages/inbox/peek";
+    public static readonly TimeSpan PeekLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Stable per message and recipient device: a resent push replaces the first and alerts once.</summary>
+    public static string WakeId(string toHandle, string toDevice, string fromHandle, string messageId)
+        => NotificationPreviewProtocol.Hash(string.Join('\0', "message-v2", MessagesV2Protocol.NormalizeHandle(toHandle),
+            toDevice, MessagesV2Protocol.NormalizeHandle(fromHandle), messageId));
+
+    /// <summary>The app's notification id for a message, so the app and the extension alert once between them.</summary>
+    public static string StableId(string messageId) => "message:" + messageId;
+
+    /// <summary>An inbox item's key: opaque, so the push does not tell Apple who sent the message.</summary>
+    public static string InboxRef(string fromHandle, string messageId)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fromHandle + "|" + messageId)))[..40].ToLowerInvariant();
+
+    public static bool IsInboxRef(string? value)
+        => value is { Length: 40 } && value.All(static c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    public static InboxPeekRequest CreatePeek(string handle, string publicKey, string privateKey, string inboxRef, DateTimeOffset now)
+    {
+        var request = new InboxPeekRequest(MessagesV2Protocol.NormalizeHandle(handle), publicKey, inboxRef, now.ToUnixTimeMilliseconds(), "");
+        return request with { Signature = MeshCrypto.Sign(privateKey, PeekCanonical(request)) };
+    }
+
+    public static bool IsValidPeek(InboxPeekRequest? request, DateTimeOffset now)
+    {
+        if (request is null || !MessagesV2Protocol.IsValidId(request.Handle)
+            || request.PublicKey is not { Length: > 0 and <= 256 } || !IsInboxRef(request.Ref)
+            || request.Signature is not { Length: > 0 and <= 256 })
+            return false;
+        var window = (long)PeekLifetime.TotalMilliseconds;
+        var nowMs = now.ToUnixTimeMilliseconds();
+        return request.SentAtUnixMs >= nowMs - window && request.SentAtUnixMs <= nowMs + window
+               && MeshCrypto.Verify(request.PublicKey, PeekCanonical(request), request.Signature);
+    }
+
+    private static string PeekCanonical(InboxPeekRequest request)
+        => $"mesh-inbox-peek|{MessagesV2Protocol.NormalizeHandle(request.Handle)}|{request.PublicKey}|{request.Ref}|{request.SentAtUnixMs}";
+}
+
+/// <summary>
+/// An account's trust chain (<see cref="AccountTrust"/>), served publicly by the relay. <see cref="Adopted"/> is
+/// false while no device has appended to it, when the chain is only the genesis the account was registered with.
+/// </summary>
+public sealed record AccountChainResponse(string Handle, IReadOnlyList<CustodyEntry> Entries, bool Adopted = true);
+
+/// <summary>
+/// Appends one entry to an account's chain. A new genesis replaces the chain while it is not adopted, when none
+/// of its signed devices is still listed, or with <see cref="RecoverySignature"/> over <see cref="AccountTrust.RootProofMessage"/>.
+/// </summary>
+public sealed record AccountChainAppendRequest(CustodyEntry Entry, string? RecoverySignature = null);
+
+/// <summary>Reads one inbox item addressed to the signing device without collecting it.</summary>
+public sealed record InboxPeekRequest(string Handle, string PublicKey, string Ref, long SentAtUnixMs, string Signature);
 
 /// <summary>Relay admin center calls. Admins are configured with MESH_RELAY_ADMINS and use their authenticated hub connection.</summary>
 public static class RelayAdminProtocol

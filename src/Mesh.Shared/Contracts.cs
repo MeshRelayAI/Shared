@@ -59,13 +59,17 @@ public static class PushTokenProtocol
         => $"push-token-clear|{LinkProtocol.Normalize(handle)}|{deviceId}";
 }
 
-/// <summary>Registers (or refreshes) this device's push token with the relay, signed with the device key.</summary>
+/// <summary>
+/// Registers (or refreshes) this device's push token with the relay, signed with the device key.
+/// <see cref="VisibleMessages"/>: this iPhone shows Messages v2 pushes that its notification extension decrypts.
+/// </summary>
 public sealed record SetDevicePushTokenRequest(
     string DevicePublicKey,
     string Platform,
     string Token,
     string Signature,
-    bool AlertsEnabled = true);
+    bool AlertsEnabled = true,
+    bool VisibleMessages = false);
 
 /// <summary>Clears this device's push token (for example on sign-out), signed with the device key.</summary>
 public sealed record DeleteDevicePushTokenRequest(

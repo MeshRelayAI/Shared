@@ -925,7 +925,16 @@ public sealed record TopicRunRequestPayload(
     string? ReplyToLineId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(
         Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string? ContextSelectionRevision = null);
+    string? ContextSelectionRevision = null)
+{
+    /// <summary>
+    /// Media items the executing device loads as this turn's attachments. Sent only to devices that advertise
+    /// <see cref="ReplicationFeatures.Files"/>; their files arrive through file frames instead of attachment chunks.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(
+        Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? MediaIds { get; init; }
+}
 
 public sealed record TopicRunCancelPayload(
     string RunId,
@@ -1049,7 +1058,9 @@ public static class TopicRunProtocol
                        || p.WidgetContext.Length > MaxWidgetContextChars)
                 || !ValidAttachments(p.Attachments, p.AttachmentIds)
                 || (p.ReplyToLineId is not null && !ValidId(p.ReplyToLineId))
-                || (p.ThreadTitle is null) != (p.ThreadTitleVersion is null))
+                || (p.ThreadTitle is null) != (p.ThreadTitleVersion is null)
+                || p.MediaIds is not null
+                   && (p.MediaIds.Count > MaxItems || p.MediaIds.Any(id => !FileTransferLimits.IsValidId(id))))
                 return false;
             result = p;
             return true;

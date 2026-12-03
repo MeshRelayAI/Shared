@@ -165,6 +165,12 @@ public enum E2EFrameKind
     ReadWatermark = 8,
     Custody = 9,
     Viewing = 10,
+    /// <summary>Asks which files a device holds in full, or answers that question (file.have.v1).</summary>
+    FileHave = 11,
+    /// <summary>Asks for stored file bytes by id and offset (file.request.v1).</summary>
+    FileRequest = 12,
+    /// <summary>Carries one piece of a stored file (file.chunk.v1).</summary>
+    FileChunk = 13,
 }
 
 /// <summary>
@@ -181,6 +187,13 @@ public static class ReplicationFeatures
     /// addressed to its account.
     /// </summary>
     public const string ScopedLogs = "scoped-logs.v1";
+
+    /// <summary>
+    /// The device keeps files (media items) and serves them to the account's other devices with
+    /// <see cref="E2EFrameKind.FileHave"/>, <see cref="E2EFrameKind.FileRequest"/> and
+    /// <see cref="E2EFrameKind.FileChunk"/> frames.
+    /// </summary>
+    public const string Files = "files.v1";
 }
 
 /// <summary>
@@ -272,10 +285,12 @@ public static class ReplicationOpKinds
     public const string AskUser = "ask_user";
     public const string ReadWatermark = "read_watermark";
     public const string Custody = "custody";
+    /// <summary>A media item's record (media.item.v1, Upsert) or its deletion (media.delete.v1, Delete). Own devices only.</summary>
+    public const string Media = "media";
 
     public static bool IsKnown(string? kind)
         => kind is Message or Topic or Conversation or Contact or Circle
-            or Memory or Asset or AskUser or ReadWatermark or Custody;
+            or Memory or Asset or AskUser or ReadWatermark or Custody or Media;
 }
 
 // ---------------------------------------------------------------------------
